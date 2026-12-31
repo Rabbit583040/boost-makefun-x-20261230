@@ -1,91 +1,80 @@
-// Boost X daily 20261230-2000 entry: validate POSTS.json for make.fun.
+// Boost X daily 20261230-2000: check the quote-post manifest for make.fun.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const botDirectory = process.env.MAKEFUN_BOT_DIR ?? "/bot";
-const outputDirectory = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-const manifestLocation = join(botDirectory, "POSTS.json");
+const sourceDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
+const targetDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const manifestPath = join(sourceDir, "POSTS.json");
 
-function fail(message: string): never {
-  throw new Error(message);
+function reject(reason: string): never {
+  throw new Error(`POSTS.json rejected: ${reason}`);
 }
 
-let manifestText: string;
+let rawManifest: string;
 try {
-  manifestText = readFileSync(manifestLocation, "utf8");
+  rawManifest = readFileSync(manifestPath, "utf8");
 } catch {
-  fail(`POSTS.json could not be read from ${manifestLocation}`);
+  reject(`cannot read ${manifestPath}`);
 }
 
-let manifest: unknown;
+let parsed: unknown;
 try {
-  manifest = JSON.parse(manifestText!);
+  parsed = JSON.parse(rawManifest!);
 } catch {
-  fail("POSTS.json is not valid JSON");
+  reject("manifest is not valid JSON");
 }
 
-if (typeof manifest !== "object" || manifest === null || Array.isArray(manifest)) {
-  fail("POSTS.json must be a JSON object");
+if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+  reject("top level must be an object");
 }
 
-const record = manifest as Record<string, unknown>;
-const unexpected = Object.keys(record).filter((key) => key !== "posts");
-if (unexpected.length > 0) {
-  fail(`POSTS.json may only contain "posts"; found: ${unexpected.join(", ")}`);
+const fields = Object.keys(parsed as Record<string, unknown>);
+const stray = fields.filter((field) => field !== "posts");
+if (stray.length !== 0) {
+  reject(`only the posts field is allowed, found ${stray.join(", ")}`);
 }
 
-const posts = record.posts;
-if (!Array.isArray(posts)) {
-  fail('POSTS.json must contain a "posts" array');
+const entries = (parsed as Record<string, unknown>).posts;
+if (!Array.isArray(entries)) {
+  reject("posts must be an array");
 }
-if (posts.length < 1 || posts.length > 4) {
-  fail(`POSTS.json must contain 1 to 4 posts, found ${posts.length}`);
-}
-
-const pattern = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/([0-9]+)$/;
-const seen = new Set<string>();
-const seenIds = new Set<string>();
-let account: string | null = null;
-const validated: string[] = [];
-
-for (const post of posts) {
-  if (typeof post !== "string") {
-    fail('Every entry in "posts" must be a string URL');
-  }
-  if (post !== post.trim()) {
-    fail("Post URLs must not have surrounding whitespace");
-  }
-  const match = pattern.exec(post);
-  if (!match) {
-    fail(`Not a canonical X status URL: ${post}`);
-  }
-  if (match[2].startsWith("0")) {
-    fail(`Post status id must not have a leading zero: ${post}`);
-  }
-  const canonical = `https://x.com/${match[1]}/status/${match[2]}`;
-  if (canonical !== post) {
-    fail(`Post URL is not canonical: ${post}`);
-  }
-  const handle = match[1].toLowerCase();
-  if (handle === "makefunai") {
-    fail("Boost posts must come from an account other than @makefunai");
-  }
-  if (account === null) {
-    account = handle;
-  } else if (account !== handle) {
-    fail(`All posts must be from one account; found @${account} and @${match[1]}`);
-  }
-  if (seen.has(post)) {
-    fail(`Duplicate post URL: ${post}`);
-  }
-  if (seenIds.has(match[2])) {
-    fail(`Duplicate post status id: ${match[2]}`);
-  }
-  seen.add(post);
-  seenIds.add(match[2]);
-  validated.push(post);
+if (entries.length < 1 || entries.length > 4) {
+  reject(`expected between 1 and 4 posts, got ${entries.length}`);
 }
 
-mkdirSync(outputDirectory, { recursive: true });
-writeFileSync(join(outputDirectory, "POSTS.json"), JSON.stringify({ posts: validated }, null, 2) + "\n", "utf8");
-console.log(`Validated ${validated.length} post(s) from @${account}; manifest staged`);
+const statusPattern = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/([1-9][0-9]*)$/;
+const checkedUrls: string[] = [];
+const checkedIds = new Set<string>();
+const checkedExact = new Set<string>();
+let owner: string | undefined;
+
+for (const entry of entries) {
+  if (typeof entry !== "string" || entry !== entry.trim()) {
+    reject("every post must be a trimmed string URL");
+  }
+  const found = statusPattern.exec(entry);
+  if (found === null) {
+    reject(`not a canonical X status URL: ${entry}`);
+  }
+  const [, handle, statusId] = found;
+  const lowered = handle.toLowerCase();
+  if (lowered === "makefunai") {
+    reject("posts must not come from @makefunai itself");
+  }
+  if (owner === undefined) {
+    owner = lowered;
+  } else if (owner !== lowered) {
+    reject(`posts span two accounts: @${owner} and @${handle}`);
+  }
+  if (checkedIds.has(statusId) || checkedExact.has(entry)) {
+    reject(`status id ${statusId} appears twice`);
+  }
+  checkedIds.add(statusId);
+  checkedExact.add(entry);
+  checkedUrls.push(entry);
+}
+
+mkdirSync(targetDir, { recursive: true });
+const staged = JSON.stringify({ posts: checkedUrls }, null, 2) + "\n";
+writeFileSync(join(targetDir, "POSTS.json"), staged, "utf8");
+console.log(`ok: ${checkedUrls.length} post(s) by @${owner} staged for grading`);
